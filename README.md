@@ -22,7 +22,7 @@ curl -X POST "$SERVICE_URL/v1/xhs/search" \
   -d '{"keywords":"coffee shops","max_notes":10}'
 ```
 
-The API accepts keywords and a small result limit only. It does not accept shell commands, arbitrary URLs, platform names, or arbitrary crawler arguments. Only one crawl can run at a time. Job metadata is held in memory; crawler output, browser profile, and logs are stored under `/data`.
+The API accepts keywords and a small result limit only. It does not accept shell commands, arbitrary URLs, platform names, or arbitrary crawler arguments. Only one crawl can run at a time. Job metadata is held in memory; crawler output, browser profile, and logs are stored under `/data`. After a successful crawl, up to 200 parsed notes are also inserted into the Supabase `xhs_crawl_results` table. The table and index are created automatically when the first successful job is saved. The same Supabase `DATABASE_URL` used by the main website must also be configured in Railway.
 
 ## Railway deployment
 
@@ -37,6 +37,7 @@ Required variables:
 |---|---|
 | `API_TOKEN` | Long random bearer token; required or the service refuses to start |
 | `XHS_COOKIES` | Your own valid XHS session cookie, stored only as a Railway secret |
+| `DATABASE_URL` | Supabase PostgreSQL connection string; used to persist completed crawl results |
 | `ALLOWED_ORIGIN` | Exact Netlify origin, e.g. `https://super-simple-fun.netlify.app`; CORS is restricted to this origin |
 
 Optional:
