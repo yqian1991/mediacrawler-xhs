@@ -126,11 +126,14 @@ def persist_result_records(job_id: str, keywords: str, records: list[dict]) -> i
                 serialized = json.dumps(record, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
                 source_id = next((str(record[key]) for key in ("note_id", "id", "noteId", "noteId") if record.get(key) not in (None, "")), None)
                 note_key = source_id or hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+                # Prefer the source keyword attached to each note; fall back to
+                # the job query only when the crawler record has no source_keyword.
+                note_keyword = str(record.get("source_keyword") or keywords).strip()
                 cursor.execute("""
                     INSERT INTO xhs_crawl_results (job_id, keywords, note_key, note_data)
                     VALUES (%s, %s, %s, %s::jsonb)
                     ON CONFLICT (job_id, note_key) DO NOTHING
-                """, (job_id, keywords, note_key, serialized))
+                """, (job_id, note_keyword, note_key, serialized))
                 saved += cursor.rowcount
     return saved
 
@@ -148,6 +151,7 @@ async def execute_search(job_id: str, keywords: str, max_notes: int) -> None:
         {
             "XHS_KEYWORDS": keywords,
             "XHS_MAX_NOTES": str(max_notes),
+            "XHS_JOB_OUTPUT_DIR": str(OUTPUT_DIR / "jobs" / job_id),
             "PYTHONUNBUFFERED": "1",
         }
     )
@@ -183,10 +187,10 @@ async def execute_search(job_id: str, keywords: str, max_notes: int) -> None:
         if return_code != 0:
             jobs[job_id]["error"] = "Crawler exited unsuccessfully; inspect service logs privately"
         else:
-            result_paths = [
-                path for path in sorted(OUTPUT_DIR.rglob("*.jsonl"))
-                if path.is_file() and path.stat().st_mtime >= datetime.fromisoformat(jobs[job_id]["created_at"]).timestamp()
-            ][:20]
+            # Each job writes to its own directory. Never scan shared daily
+            # JSONL files: upstream appends to those files across separate searches.
+            job_output_dir = OUTPUT_DIR / "jobs" / job_id
+            result_paths = sorted(job_output_dir.rglob("*.jsonl")) if job_output_dir.exists() else []
             job_result_paths[job_id] = result_paths
             jobs[job_id]["files"] = [
                 {"name": path.name, "size_bytes": path.stat().st_size}
