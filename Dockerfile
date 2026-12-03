@@ -26,7 +26,7 @@ RUN git init "${MEDIACRAWLER_ROOT}" \
     && git -C "${MEDIACRAWLER_ROOT}" checkout --detach FETCH_HEAD
 
 WORKDIR ${MEDIACRAWLER_ROOT}
-RUN uv sync --no-dev --default-index https://pypi.org/simple && uv run playwright install --with-deps chromium
+RUN uv sync --no-dev --default-index https://pypi.org/simple && uv run --no-sync playwright install --with-deps chromium
 
 COPY scripts/patch_upstream_config.py /tmp/patch_upstream_config.py
 RUN python /tmp/patch_upstream_config.py "${MEDIACRAWLER_ROOT}/config/base_config.py" && rm /tmp/patch_upstream_config.py
