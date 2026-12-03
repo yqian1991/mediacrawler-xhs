@@ -26,8 +26,7 @@ TIMEOUT_SECONDS = int(os.environ.get("JOB_TIMEOUT_SECONDS", "1800"))
 HARD_LIMIT = max(1, min(int(os.environ.get("MAX_NOTES_HARD_LIMIT", "20")), 20))
 ALLOWED_ORIGIN = os.environ.get("ALLOWED_ORIGIN", "").strip()
 # Enforce a quiet period between crawls and a longer cooldown for repeated queries.
-MIN_CRAWL_INTERVAL_SECONDS = max(0, int(os.environ.get("MIN_CRAWL_INTERVAL_SECONDS", "21600")))
-MIN_KEYWORD_INTERVAL_SECONDS = max(0, int(os.environ.get("MIN_KEYWORD_INTERVAL_SECONDS", "86400")))
+MIN_CRAWL_INTERVAL_SECONDS = max(0, int(os.environ.get("MIN_CRAWL_INTERVAL_SECONDS", "3600")))
 THROTTLE_FILE = DATA_ROOT / "crawl_throttle.json"
 JOBS_FILE = DATA_ROOT / "crawl_jobs.json"
 
@@ -260,7 +259,7 @@ async def health():
     return {"status": "ok", "platform": "xhs"}
 
 
-async def execute_search(job_id: str, keywords: str, max_notes: int) -> None:
+async def execute_search(job_id: str, keywords: str, max_notes: int, scheduled_at: datetime) -> None:
     global active_job_id
     log_path = LOG_DIR / f"{job_id}.log"
     env = os.environ.copy()
@@ -279,11 +278,21 @@ async def execute_search(job_id: str, keywords: str, max_notes: int) -> None:
         "--type", "search",
         "--save_data_option", "jsonl",
     ]
-    jobs[job_id]["status"] = "running"
-    jobs[job_id]["started_at"] = datetime.now(timezone.utc).isoformat()
-    persist_jobs()
-
     try:
+        # Keep the job visible as queued while the service enforces the minimum
+        # interval. The API request succeeds immediately; only execution waits.
+        delay = (scheduled_at - datetime.now(timezone.utc)).total_seconds()
+        if delay > 0:
+            jobs[job_id]["next_run_at"] = scheduled_at.isoformat()
+            persist_jobs()
+            await asyncio.sleep(delay)
+        started_at = datetime.now(timezone.utc)
+        record_crawl_start(keywords, started_at)
+        jobs[job_id]["status"] = "running"
+        jobs[job_id]["started_at"] = started_at.isoformat()
+        jobs[job_id].pop("next_run_at", None)
+        persist_jobs()
+
         with log_path.open("ab") as log_file:
             process = await asyncio.create_subprocess_exec(
                 *command,
@@ -369,37 +378,14 @@ async def start_search(request: SearchRequest):
         now = datetime.now(timezone.utc)
         throttle_state = load_throttle_state()
         last_any = parse_throttle_time(throttle_state.get("last_started_at"))
-        keyword_hash = hashlib.sha256(request.keywords.casefold().strip().encode("utf-8")).hexdigest()
-        keyword_times = throttle_state.get("keyword_last_started_at")
-        last_keyword = parse_throttle_time(keyword_times.get(keyword_hash)) if isinstance(keyword_times, dict) else None
-
-        allowed_after = now
+        scheduled_at = now
         if last_any and MIN_CRAWL_INTERVAL_SECONDS:
-            global_allowed = datetime.fromtimestamp(
+            next_allowed = datetime.fromtimestamp(
                 last_any.timestamp() + MIN_CRAWL_INTERVAL_SECONDS,
                 tz=timezone.utc,
             )
-            allowed_after = max(allowed_after, global_allowed)
-        if last_keyword and MIN_KEYWORD_INTERVAL_SECONDS:
-            keyword_allowed = datetime.fromtimestamp(
-                last_keyword.timestamp() + MIN_KEYWORD_INTERVAL_SECONDS,
-                tz=timezone.utc,
-            )
-            allowed_after = max(allowed_after, keyword_allowed)
+            scheduled_at = max(scheduled_at, next_allowed)
 
-        if allowed_after > now:
-            retry_after = max(1, int((allowed_after - now).total_seconds()))
-            raise HTTPException(
-                status_code=429,
-                detail={
-                    "message": "Crawl cooldown is active. Please wait before starting another search.",
-                    "next_allowed_at": allowed_after.isoformat(),
-                    "retry_after_seconds": retry_after,
-                },
-                headers={"Retry-After": str(retry_after)},
-            )
-
-        record_crawl_start(request.keywords, now)
         job_id = str(uuid.uuid4())
         created_at = datetime.now(timezone.utc).isoformat()
         jobs[job_id] = {
@@ -410,14 +396,15 @@ async def start_search(request: SearchRequest):
             "created_at": created_at,
             "keywords": request.keywords,
             "max_notes": request.max_notes,
+            "scheduled_at": scheduled_at.isoformat(),
         }
         persist_jobs()
         active_job_id = job_id
-        task = asyncio.create_task(execute_search(job_id, request.keywords, request.max_notes))
+        task = asyncio.create_task(execute_search(job_id, request.keywords, request.max_notes, scheduled_at))
         background_tasks.add(task)
         task.add_done_callback(background_tasks.discard)
 
-    return {"job_id": job_id, "status": "queued"}
+    return {"job_id": job_id, "status": "queued", "scheduled_at": scheduled_at.isoformat()}
 
 
 @app.get("/v1/jobs", dependencies=[Depends(require_token)])
