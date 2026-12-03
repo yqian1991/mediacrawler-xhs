@@ -25,6 +25,10 @@ UPSTREAM_ROOT = Path(os.environ.get("MEDIACRAWLER_ROOT", "/opt/MediaCrawler"))
 TIMEOUT_SECONDS = int(os.environ.get("JOB_TIMEOUT_SECONDS", "1800"))
 HARD_LIMIT = max(1, min(int(os.environ.get("MAX_NOTES_HARD_LIMIT", "20")), 20))
 ALLOWED_ORIGIN = os.environ.get("ALLOWED_ORIGIN", "").strip()
+# Enforce a quiet period between crawls and a longer cooldown for repeated queries.
+MIN_CRAWL_INTERVAL_SECONDS = max(0, int(os.environ.get("MIN_CRAWL_INTERVAL_SECONDS", "21600")))
+MIN_KEYWORD_INTERVAL_SECONDS = max(0, int(os.environ.get("MIN_KEYWORD_INTERVAL_SECONDS", "86400")))
+THROTTLE_FILE = DATA_ROOT / "crawl_throttle.json"
 
 for directory in (OUTPUT_DIR, LOG_DIR, DATA_ROOT / "browser"):
     directory.mkdir(parents=True, exist_ok=True)
@@ -76,6 +80,46 @@ class SearchRequest(BaseModel):
         if not value or any(ord(char) < 32 for char in value):
             raise ValueError("keywords must be plain, non-empty text")
         return value
+
+
+def load_throttle_state() -> dict:
+    try:
+        value = json.loads(THROTTLE_FILE.read_text(encoding="utf-8"))
+        return value if isinstance(value, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def parse_throttle_time(value: object) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def record_crawl_start(keywords: str, now: datetime) -> None:
+    state = load_throttle_state()
+    keyword_hash = hashlib.sha256(keywords.casefold().strip().encode("utf-8")).hexdigest()
+    keyword_times = state.get("keyword_last_started_at")
+    if not isinstance(keyword_times, dict):
+        keyword_times = {}
+    keyword_times[keyword_hash] = now.isoformat()
+    # Keep only the most recent 500 keyword timestamps.
+    if len(keyword_times) > 500:
+        ordered = sorted(
+            keyword_times.items(),
+            key=lambda item: parse_throttle_time(item[1]) or datetime.min.replace(tzinfo=timezone.utc),
+            reverse=True,
+        )
+        keyword_times = dict(ordered[:500])
+    state["last_started_at"] = now.isoformat()
+    state["keyword_last_started_at"] = keyword_times
+    temporary = THROTTLE_FILE.with_suffix(".tmp")
+    temporary.write_text(json.dumps(state), encoding="utf-8")
+    temporary.replace(THROTTLE_FILE)
 
 
 def read_result_records(paths: list[Path], limit: int = 200) -> list[dict]:
@@ -183,10 +227,23 @@ async def execute_search(job_id: str, keywords: str, max_notes: int) -> None:
                 jobs[job_id]["error"] = "Crawl exceeded the configured time limit"
                 return
 
-        jobs[job_id]["status"] = "succeeded" if return_code == 0 else "failed"
         if return_code != 0:
-            jobs[job_id]["error"] = "Crawler exited unsuccessfully; inspect service logs privately"
+            try:
+                log_text = log_path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                log_text = ""
+            if "[XHS verification required]" in log_text:
+                jobs[job_id]["status"] = "verification_required"
+                jobs[job_id]["error"] = (
+                    "Xiaohongshu requires interactive verification. The crawl was stopped "
+                    "without retrying. Complete any verification in the official app or website "
+                    "and wait before starting another crawl."
+                )
+            else:
+                jobs[job_id]["status"] = "failed"
+                jobs[job_id]["error"] = "Crawler exited unsuccessfully; inspect service logs privately"
         else:
+            jobs[job_id]["status"] = "succeeded"
             # Each job writes to its own directory. Never scan shared daily
             # JSONL files: upstream appends to those files across separate searches.
             job_output_dir = OUTPUT_DIR / "jobs" / job_id
@@ -233,6 +290,38 @@ async def start_search(request: SearchRequest):
     async with job_lock:
         if active_job_id is not None:
             raise HTTPException(status_code=409, detail="A crawl is already running")
+
+        now = datetime.now(timezone.utc)
+        throttle_state = load_throttle_state()
+        last_any = parse_throttle_time(throttle_state.get("last_started_at"))
+        keyword_hash = hashlib.sha256(request.keywords.casefold().strip().encode("utf-8")).hexdigest()
+        keyword_times = throttle_state.get("keyword_last_started_at")
+        last_keyword = parse_throttle_time(keyword_times.get(keyword_hash)) if isinstance(keyword_times, dict) else None
+
+        allowed_after = now
+        if last_any and MIN_CRAWL_INTERVAL_SECONDS:
+            allowed_after = max(allowed_after, last_any.timestamp() + MIN_CRAWL_INTERVAL_SECONDS)
+            allowed_after = datetime.fromtimestamp(allowed_after, tz=timezone.utc)
+        if last_keyword and MIN_KEYWORD_INTERVAL_SECONDS:
+            keyword_allowed = datetime.fromtimestamp(
+                last_keyword.timestamp() + MIN_KEYWORD_INTERVAL_SECONDS,
+                tz=timezone.utc,
+            )
+            allowed_after = max(allowed_after, keyword_allowed)
+
+        if allowed_after > now:
+            retry_after = max(1, int((allowed_after - now).total_seconds()))
+            raise HTTPException(
+                status_code=429,
+                detail={
+                    "message": "Crawl cooldown is active. Please wait before starting another search.",
+                    "next_allowed_at": allowed_after.isoformat(),
+                    "retry_after_seconds": retry_after,
+                },
+                headers={"Retry-After": str(retry_after)},
+            )
+
+        record_crawl_start(request.keywords, now)
         job_id = str(uuid.uuid4())
         created_at = datetime.now(timezone.utc).isoformat()
         jobs[job_id] = {
