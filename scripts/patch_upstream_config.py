@@ -145,3 +145,52 @@ if old_client in client_source:
     client_file.write_text(client_source.replace(old_client, new_client, 1), encoding="utf-8")
 elif new_client not in client_source:
     raise SystemExit("Could not locate the expected XHS client cookie update block; refusing to build without the session-cookie merge.")
+
+
+# Diagnose non-ASCII HTTP header values before HTTPX encodes them.
+client_file = target.parent.parent / "media_platform" / "xhs" / "client.py"
+client_source = client_file.read_text(encoding="utf-8")
+old_request = """        return_response = kwargs.pop(\"return_response\", False)
+        async with make_async_client(proxy=self.proxy) as client:"""
+new_request = """        return_response = kwargs.pop(\"return_response\", False)
+        request_headers = kwargs.get(\"headers\") or self.headers
+        for header_name, header_value in request_headers.items():
+            header_text = str(header_value)
+            bad_positions = [
+                (index, char) for index, char in enumerate(header_text)
+                if ord(char) > 127
+            ]
+            if not bad_positions:
+                continue
+            if str(header_name).lower() == \"cookie\":
+                cookie_name = \"<unknown>\"
+                for cookie_part in header_text.split(\";\"):
+                    cookie_part = cookie_part.strip()
+                    if \"=\" not in cookie_part:
+                        continue
+                    name, value = cookie_part.split(\"=\", 1)
+                    if any(ord(char) > 127 for char in value):
+                        cookie_name = name.strip() or \"<unknown>\"
+                        break
+                detail = f\"header=Cookie cookie_name={cookie_name}\"
+            else:
+                detail = f\"header={header_name}\"
+            positions = [
+                f\"index={index} codepoint=U+{ord(char):04X}\"
+                for index, char in bad_positions[:5]
+            ]
+            utils.logger.error(
+                \"[XHS header diagnostic] Non-ASCII header detected: %s; %s\",
+                detail,
+                \", \\".join(positions),
+            )
+            raise ValueError(
+                f\"Non-ASCII character in HTTP header ({detail}); \"
+                \"refresh/export the affected value from the browser. \"
+                \"Header contents were not logged.\"
+            )
+        async with make_async_client(proxy=self.proxy) as client:"""
+if old_request in client_source:
+    client_file.write_text(client_source.replace(old_request, new_request, 1), encoding="utf-8")
+elif new_request not in client_source:
+    raise SystemExit("Could not locate request() insertion point; refusing to build without header diagnostics.")
