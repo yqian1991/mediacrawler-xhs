@@ -5,6 +5,8 @@ import json
 import os
 import secrets
 import uuid
+import hashlib
+import psycopg
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -76,6 +78,63 @@ class SearchRequest(BaseModel):
         return value
 
 
+def read_result_records(paths: list[Path], limit: int = 200) -> list[dict]:
+    records: list[dict] = []
+    for path in paths:
+        try:
+            with path.open("r", encoding="utf-8") as handle:
+                for line in handle:
+                    if len(records) >= limit:
+                        return records
+                    if not line.strip():
+                        continue
+                    try:
+                        value = json.loads(line)
+                        if isinstance(value, dict):
+                            records.append(value)
+                    except json.JSONDecodeError:
+                        continue
+        except OSError:
+            continue
+    return records
+
+
+def persist_result_records(job_id: str, keywords: str, records: list[dict]) -> int:
+    database_url = os.environ.get("DATABASE_URL", "").strip()
+    if not database_url:
+        raise RuntimeError("DATABASE_URL is not configured")
+
+    with psycopg.connect(database_url, connect_timeout=15) as connection:
+        with connection.cursor() as cursor:
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS xhs_crawl_results (
+                    id BIGSERIAL PRIMARY KEY,
+                    job_id UUID NOT NULL,
+                    keywords TEXT NOT NULL,
+                    note_key TEXT NOT NULL,
+                    note_data JSONB NOT NULL,
+                    crawled_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    UNIQUE (job_id, note_key)
+                )
+            """)
+            cursor.execute("""
+                CREATE INDEX IF NOT EXISTS xhs_crawl_results_crawled_at_idx
+                ON xhs_crawl_results (crawled_at DESC, id DESC)
+            """)
+            saved = 0
+            for record in records:
+                serialized = json.dumps(record, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+                source_id = next((str(record[key]) for key in ("note_id", "id", "noteId", "noteId") if record.get(key) not in (None, "")), None)
+                note_key = source_id or hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+                cursor.execute("""
+                    INSERT INTO xhs_crawl_results (job_id, keywords, note_key, note_data)
+                    VALUES (%s, %s, %s, %s::jsonb)
+                    ON CONFLICT (job_id, note_key) DO NOTHING
+                """, (job_id, keywords, note_key, serialized))
+                saved += cursor.rowcount
+    return saved
+
+
 @app.get("/health")
 async def health():
     return {"status": "ok", "platform": "xhs"}
@@ -133,6 +192,16 @@ async def execute_search(job_id: str, keywords: str, max_notes: int) -> None:
                 {"name": path.name, "size_bytes": path.stat().st_size}
                 for path in result_paths
             ]
+            records = read_result_records(result_paths)
+            jobs[job_id]["result_count"] = len(records)
+            try:
+                saved_count = await asyncio.to_thread(persist_result_records, job_id, keywords, records)
+                jobs[job_id]["storage_status"] = "saved"
+                jobs[job_id]["saved_count"] = saved_count
+            except Exception as storage_error:
+                jobs[job_id]["storage_status"] = "failed"
+                jobs[job_id]["storage_error"] = type(storage_error).__name__
+                jobs[job_id]["error"] = "Crawl completed, but saving results to the database failed"
     except Exception:
         jobs[job_id]["status"] = "failed"
         jobs[job_id]["error"] = "Crawler could not be started; inspect service logs privately"
@@ -186,20 +255,5 @@ async def get_job_results(job_id: str):
         raise HTTPException(status_code=404, detail="Job not found")
     if job.get("status") != "succeeded":
         raise HTTPException(status_code=409, detail="Results are available after a successful crawl")
-    records = []
-    for path in job_result_paths.get(job_id, []):
-        try:
-            with path.open("r", encoding="utf-8") as handle:
-                for line in handle:
-                    if len(records) >= 200:
-                        break
-                    if line.strip():
-                        try:
-                            records.append(json.loads(line))
-                        except json.JSONDecodeError:
-                            continue
-        except OSError:
-            continue
-        if len(records) >= 200:
-            break
+    records = read_result_records(job_result_paths.get(job_id, []))
     return {"job_id": job_id, "count": len(records), "results": records}
