@@ -86,3 +86,26 @@ elif new_login in login_source:
     pass
 else:
     raise SystemExit("Could not locate the expected upstream XHS cookie login block; refusing to build with an unapplied patch.")
+
+# Safely verify which cookies survive the browser-to-HTTP conversion.
+core_file = target.parent.parent / "media_platform" / "xhs" / "core.py"
+core_source = core_file.read_text(encoding="utf-8")
+old_core = """        cookie_str, cookie_dict = await utils.convert_browser_context_cookies(
+            self.browser_context,
+            urls=self.cookie_urls,
+        )"""
+new_core = """        cookie_str, cookie_dict = await utils.convert_browser_context_cookies(
+            self.browser_context,
+            urls=self.cookie_urls,
+        )
+        # Safe diagnostics: names only; never log cookie values.
+        utils.logger.info(
+            \"[XHS cookie diagnostic] HTTP-header cookie names=%s; a1_present=%s; web_session_present=%s\",
+            sorted(cookie_dict.keys()),
+            \"a1\" in cookie_dict,
+            \"web_session\" in cookie_dict,
+        )"""
+if old_core in core_source:
+    core_file.write_text(core_source.replace(old_core, new_core, 1), encoding="utf-8")
+elif new_core not in core_source:
+    raise SystemExit("Could not locate the expected XHS client cookie conversion block; refusing to build without diagnostics.")
