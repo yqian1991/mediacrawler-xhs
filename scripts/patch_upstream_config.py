@@ -313,3 +313,49 @@ if old_diag_state in client_source:
 elif new_diag_state not in client_source:
     raise SystemExit("Could not update self-info diagnostic for the v2 identity response.")
 client_file.write_text(client_source, encoding="utf-8")
+
+
+# Pass a parsed cookie dictionary to xhshow.
+# Its SimpleCookie parser can silently drop a1 when another cookie has an
+# unusual value. Parse the HTTP Cookie header by semicolon instead, preserving
+# each value verbatim and splitting only on the first '='.
+sign_file = target.parent.parent / "media_platform" / "xhs" / "playwright_sign.py"
+sign_source = sign_file.read_text(encoding="utf-8")
+old_sign_setup = """    from xhshow import Xhshow
+    xhshow_client = Xhshow()
+
+    if method.upper() == "POST":"""
+new_sign_setup = """    from xhshow import Xhshow
+    xhshow_client = Xhshow()
+
+    cookie_dict = {}
+    for cookie_part in cookie_str.split(";"):
+        cookie_part = cookie_part.strip()
+        if not cookie_part or "=" not in cookie_part:
+            continue
+        cookie_name, cookie_value = cookie_part.split("=", 1)
+        cookie_name = cookie_name.strip()
+        cookie_value = cookie_value.strip()
+        if cookie_name and cookie_value:
+            cookie_dict[cookie_name] = cookie_value
+
+    if "a1" not in cookie_dict:
+        raise ValueError(
+            "Missing 'a1' in parsed HTTP Cookie header; "
+            f"available cookie names: {sorted(cookie_dict.keys())}"
+        )
+
+    if method.upper() == "POST":"""
+if old_sign_setup in sign_source:
+    sign_source = sign_source.replace(old_sign_setup, new_sign_setup, 1)
+elif new_sign_setup not in sign_source:
+    raise SystemExit("Could not locate xhshow setup in playwright_sign.py; refusing to build without the cookie parser fix.")
+
+old_cookie_arg = "            cookies=cookie_str,"
+new_cookie_arg = "            cookies=cookie_dict,"
+if old_cookie_arg in sign_source:
+    sign_source = sign_source.replace(old_cookie_arg, new_cookie_arg)
+elif sign_source.count(new_cookie_arg) < 2:
+    raise SystemExit("Could not locate both xhshow cookie arguments; refusing to build with a partial signing fix.")
+
+sign_file.write_text(sign_source, encoding="utf-8")
