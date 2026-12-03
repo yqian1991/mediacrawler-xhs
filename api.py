@@ -7,7 +7,7 @@ import secrets
 import uuid
 import hashlib
 import psycopg
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, Header, HTTPException, status
@@ -426,7 +426,7 @@ async def start_search(request: SearchRequest):
             if queued_job.get("status") in ("queued", "running"):
                 queued_at = parse_throttle_time(queued_job.get("scheduled_at")) or parse_throttle_time(queued_job.get("started_at"))
                 if queued_at and MIN_CRAWL_INTERVAL_SECONDS:
-                    scheduled_at = max(scheduled_at, queued_at + __import__("datetime").timedelta(seconds=MIN_CRAWL_INTERVAL_SECONDS))
+                    scheduled_at = max(scheduled_at, queued_at + timedelta(seconds=MIN_CRAWL_INTERVAL_SECONDS))
 
         job_id = str(uuid.uuid4())
         created_at = datetime.now(timezone.utc).isoformat()
