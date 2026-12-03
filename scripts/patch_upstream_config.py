@@ -67,7 +67,19 @@ new_login = """        # Import the full cookie set so XHS signing can access a1
             for key, value in cookie_dict.items()
         ]
         if cookies:
-            await self.browser_context.add_cookies(cookies)"""
+            await self.browser_context.add_cookies(cookies)
+
+        # Safe diagnostics: log cookie names only, never cookie values.
+        imported_cookies = await self.browser_context.cookies()
+        imported_names = sorted({item.get("name", "") for item in imported_cookies if item.get("name")})
+        utils.logger.info(
+            "[XHS cookie diagnostic] Supplied names=%s; browser-context names=%s; "
+            "a1_imported=%s; web_session_imported=%s",
+            sorted(cookie_dict.keys()),
+            imported_names,
+            "a1" in imported_names,
+            "web_session" in imported_names,
+        )"""
 if old_login in login_source:
     login_file.write_text(login_source.replace(old_login, new_login), encoding="utf-8")
 elif new_login in login_source:
