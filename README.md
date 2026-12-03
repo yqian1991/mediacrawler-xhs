@@ -22,7 +22,7 @@ curl -X POST "$SERVICE_URL/v1/xhs/search" \
   -d '{"keywords":"coffee shops","max_notes":10}'
 ```
 
-The API accepts keywords and a small result limit only. It does not accept shell commands, arbitrary URLs, platform names, or arbitrary crawler arguments. Only one crawl can run at a time. By default, the API also enforces a 6-hour quiet period between any crawl and a 24-hour quiet period before repeating the same keyword. Cooldown timestamps are stored in `/data/crawl_throttle.json`, so redeploys/restarts do not reset them. Set either interval to `0` only if you intentionally want to disable that protection. If XHS returns a CAPTCHA/verification response (HTTP 461/471), the crawler stops immediately without retrying and the job reports `verification_required`. Job metadata is held in memory; crawler output, browser profile, and logs are stored under `/data`. After a successful crawl, up to 200 parsed notes are also inserted into the Supabase `xhs_crawl_results` table. The table and index are created automatically when the first successful job is saved. The same Supabase `DATABASE_URL` used by the main website must also be configured in Railway.
+The API accepts keywords and a small result limit only. It does not accept shell commands, arbitrary URLs, platform names, or arbitrary crawler arguments. Only one crawl can run at a time. Jobs are accepted immediately and remain visible as `queued` while the Railway service enforces a one-hour minimum interval between actual crawl starts. The first job can start immediately when no recent crawl is recorded. The scheduled start time is included in job metadata. Cooldown timestamps are stored in `/data/crawl_throttle.json`, so redeploys/restarts do not reset them. Set `MIN_CRAWL_INTERVAL_SECONDS` to `0` only if you intentionally want to disable this protection. If XHS returns a CAPTCHA/verification response (HTTP 461/471), the crawler stops immediately without retrying and the job reports `verification_required`. Job metadata is held in memory; crawler output, browser profile, and logs are stored under `/data`. After a successful crawl, up to 200 parsed notes are also inserted into the Supabase `xhs_crawl_results` table. The table and index are created automatically when the first successful job is saved. The same Supabase `DATABASE_URL` used by the main website must also be configured in Railway.
 
 ## Railway deployment
 
@@ -47,8 +47,7 @@ Optional:
 | `PORT` | `8080` | Railway injects this automatically |
 | `MAX_NOTES_HARD_LIMIT` | `20` | Upper bound enforced by the API |
 | `JOB_TIMEOUT_SECONDS` | `1800` | Maximum run time per crawl |
-| `MIN_CRAWL_INTERVAL_SECONDS` | `21600` (6 hours) | Minimum quiet period between any two crawl starts; persisted on the Railway volume |
-| `MIN_KEYWORD_INTERVAL_SECONDS` | `86400` (24 hours) | Minimum quiet period before repeating the same keyword; persisted on the Railway volume |
+| `MIN_CRAWL_INTERVAL_SECONDS` | `3600` (1 hour) | Minimum interval between actual crawl starts; jobs are accepted and queued during this interval, with timestamps persisted on the Railway volume |
 | `UPSTREAM_REF` | `main` at build time | Git ref used by Docker to clone upstream |
 
 ### XHS login/session
