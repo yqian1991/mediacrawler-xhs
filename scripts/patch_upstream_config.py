@@ -359,3 +359,33 @@ elif sign_source.count(new_cookie_arg) < 2:
     raise SystemExit("Could not locate both xhshow cookie arguments; refusing to build with a partial signing fix.")
 
 sign_file.write_text(sign_source, encoding="utf-8")
+
+
+# Do not automatically retry XHS CAPTCHA/verification responses.
+client_file = target.parent.parent / "media_platform" / "xhs" / "client.py"
+client_source = client_file.read_text(encoding="utf-8")
+old_captcha = """        if response.status_code == 471 or response.status_code == 461:
+            # someday someone maybe will bypass captcha
+            verify_type = response.headers["Verifytype"]
+            verify_uuid = response.headers["Verifyuuid"]
+            msg = f"CAPTCHA appeared, request failed, Verifytype: {verify_type}, Verifyuuid: {verify_uuid}, Response: {response}"
+            utils.logger.error(msg)
+            raise Exception(msg)"""
+new_captcha = """        if response.status_code == 471 or response.status_code == 461:
+            # Verification is an explicit stop condition. PlatformAccessError is
+            # excluded from the tenacity retry policy above.
+            verify_type = response.headers.get("Verifytype", "unknown")
+            utils.logger.error(
+                "[XHS verification required] HTTP status=%s; verify_type=%s; "
+                "automatic retries disabled.",
+                response.status_code,
+                verify_type,
+            )
+            raise PlatformAccessError(
+                f"XHS requires interactive verification (HTTP {response.status_code}); "
+                "crawl stopped without retry."
+            )"""
+if old_captcha in client_source:
+    client_file.write_text(client_source.replace(old_captcha, new_captcha, 1), encoding="utf-8")
+elif new_captcha not in client_source:
+    raise SystemExit("Could not locate the upstream CAPTCHA response handler; refusing to build without disabling CAPTCHA retries.")
