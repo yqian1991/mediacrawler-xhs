@@ -104,7 +104,7 @@ def persist_result_records(job_id: str, keywords: str, records: list[dict]) -> i
     if not database_url:
         raise RuntimeError("DATABASE_URL is not configured")
 
-    with psycopg.connect(database_url, connect_timeout=15) as connection:
+    with psycopg.connect(database_url, connect_timeout=15, prepare_threshold=None) as connection:
         with connection.cursor() as cursor:
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS xhs_crawl_results (
