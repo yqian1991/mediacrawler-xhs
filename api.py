@@ -201,6 +201,14 @@ async def execute_search(job_id: str, keywords: str, max_notes: int) -> None:
             except Exception as storage_error:
                 jobs[job_id]["storage_status"] = "failed"
                 jobs[job_id]["storage_error"] = type(storage_error).__name__
+                # Keep actionable diagnostics in the private Railway job log without exposing credentials.
+                database_url = os.environ.get("DATABASE_URL", "").strip()
+                safe_detail = str(storage_error).replace(database_url, "[DATABASE_URL REDACTED]") if database_url else str(storage_error)
+                safe_detail = safe_detail[:600]
+                with log_path.open("a", encoding="utf-8") as diagnostic_log:
+                    diagnostic_log.write(
+                        f"\\n[Supabase persistence error] {type(storage_error).__name__}: {safe_detail}\\n"
+                    )
                 jobs[job_id]["error"] = "Crawl completed, but saving results to the database failed"
     except Exception:
         jobs[job_id]["status"] = "failed"
