@@ -10,7 +10,8 @@ All endpoints except `GET /health` require `Authorization: Bearer $API_TOKEN`.
 
 - `GET /health` — public liveness check.
 - `POST /v1/xhs/search` — enqueue a bounded XHS keyword search.
-- `GET /v1/jobs/{job_id}` — read job state.
+- `GET /v1/jobs/{job_id}` — read job state and generated file metadata.
+- `GET /v1/jobs/{job_id}/results` — retrieve up to 200 parsed JSONL records from a completed job.
 
 Example request:
 
