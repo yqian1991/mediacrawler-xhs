@@ -300,8 +300,11 @@ async def start_search(request: SearchRequest):
 
         allowed_after = now
         if last_any and MIN_CRAWL_INTERVAL_SECONDS:
-            allowed_after = max(allowed_after, last_any.timestamp() + MIN_CRAWL_INTERVAL_SECONDS)
-            allowed_after = datetime.fromtimestamp(allowed_after, tz=timezone.utc)
+            global_allowed = datetime.fromtimestamp(
+                last_any.timestamp() + MIN_CRAWL_INTERVAL_SECONDS,
+                tz=timezone.utc,
+            )
+            allowed_after = max(allowed_after, global_allowed)
         if last_keyword and MIN_KEYWORD_INTERVAL_SECONDS:
             keyword_allowed = datetime.fromtimestamp(
                 last_keyword.timestamp() + MIN_KEYWORD_INTERVAL_SECONDS,
