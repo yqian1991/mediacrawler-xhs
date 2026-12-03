@@ -59,9 +59,9 @@ def load_jobs() -> dict[str, dict]:
         # A process restart cannot resume an in-flight subprocess. Preserve its history
         # but make the interruption explicit instead of showing a permanently running job.
         for job in restored.values():
-            if job.get("status") in ("queued", "running"):
+            if job.get("status") == "running":
                 job["status"] = "interrupted"
-                job["error"] = "Railway restarted before this crawl finished."
+                job["error"] = "Railway restarted while this crawl was running."
                 job["finished_at"] = datetime.now(timezone.utc).isoformat()
         return restored
     except (OSError, json.JSONDecodeError):
@@ -125,8 +125,10 @@ jobs: dict[str, dict] = load_jobs()
 persist_jobs()
 job_result_paths: dict[str, list[Path]] = {}
 background_tasks: set[asyncio.Task] = set()
-active_job_id: str | None = None
+active_job_ids: set[str] = {job_id for job_id, job in jobs.items() if job.get("status") == "queued"}
 job_lock = asyncio.Lock()
+execution_lock = asyncio.Lock()
+MAX_QUEUED_JOBS = 50
 
 
 async def require_token(authorization: str | None = Header(default=None)) -> None:
@@ -259,8 +261,7 @@ async def health():
     return {"status": "ok", "platform": "xhs"}
 
 
-async def execute_search(job_id: str, keywords: str, max_notes: int, scheduled_at: datetime) -> None:
-    global active_job_id
+async def _execute_search_locked(job_id: str, keywords: str, max_notes: int, scheduled_at: datetime) -> None:
     log_path = LOG_DIR / f"{job_id}.log"
     env = os.environ.copy()
     env.update(
@@ -360,31 +361,72 @@ async def execute_search(job_id: str, keywords: str, max_notes: int, scheduled_a
     finally:
         jobs[job_id]["finished_at"] = datetime.now(timezone.utc).isoformat()
         persist_jobs()
-        async with job_lock:
-            if active_job_id == job_id:
-                active_job_id = None
+        active_job_ids.discard(job_id)
+
+
+async def execute_search(job_id: str, keywords: str, max_notes: int, scheduled_at: datetime) -> None:
+    # Serialize actual crawls. Each queued task rechecks the persisted start time
+    # after acquiring the lock, so long-running crawls cannot overlap.
+    async with execution_lock:
+        state = load_throttle_state()
+        last_started = parse_throttle_time(state.get("last_started_at"))
+        now = datetime.now(timezone.utc)
+        next_start = now
+        if last_started and MIN_CRAWL_INTERVAL_SECONDS:
+            next_start = max(next_start, datetime.fromtimestamp(
+                last_started.timestamp() + MIN_CRAWL_INTERVAL_SECONDS, tz=timezone.utc
+            ))
+        scheduled_at = max(scheduled_at, next_start)
+        jobs[job_id]["scheduled_at"] = scheduled_at.isoformat()
+        if scheduled_at > now:
+            jobs[job_id]["next_run_at"] = scheduled_at.isoformat()
+        persist_jobs()
+        await _execute_search_locked(job_id, keywords, max_notes, scheduled_at)
+
+
+@app.on_event("startup")
+async def resume_queued_jobs() -> None:
+    # Queued jobs survive a Railway restart; only an interrupted running job
+    # is marked interrupted by load_jobs(). Resume the remaining queue in order.
+    queued = sorted(
+        (job for job in jobs.values() if job.get("status") == "queued"),
+        key=lambda job: str(job.get("created_at") or ""),
+    )
+    for job in queued:
+        job_id = str(job["job_id"])
+        task = asyncio.create_task(execute_search(
+            job_id,
+            str(job.get("keywords") or ""),
+            int(job.get("max_notes") or 10),
+            parse_throttle_time(job.get("scheduled_at")) or datetime.now(timezone.utc),
+        ))
+        background_tasks.add(task)
+        task.add_done_callback(background_tasks.discard)
 
 
 @app.post("/v1/xhs/search", status_code=202, dependencies=[Depends(require_token)])
 async def start_search(request: SearchRequest):
-    global active_job_id
     if not os.environ.get("XHS_COOKIES", "").strip():
         raise HTTPException(status_code=503, detail="XHS_COOKIES is not configured in the service environment")
 
     async with job_lock:
-        if active_job_id is not None:
-            raise HTTPException(status_code=409, detail="A crawl is already running")
+        if len(active_job_ids) >= MAX_QUEUED_JOBS:
+            raise HTTPException(status_code=429, detail=f"The queue is full ({MAX_QUEUED_JOBS} jobs maximum). Try again after a job finishes.")
 
         now = datetime.now(timezone.utc)
         throttle_state = load_throttle_state()
         last_any = parse_throttle_time(throttle_state.get("last_started_at"))
         scheduled_at = now
         if last_any and MIN_CRAWL_INTERVAL_SECONDS:
-            next_allowed = datetime.fromtimestamp(
-                last_any.timestamp() + MIN_CRAWL_INTERVAL_SECONDS,
-                tz=timezone.utc,
-            )
-            scheduled_at = max(scheduled_at, next_allowed)
+            scheduled_at = max(scheduled_at, datetime.fromtimestamp(
+                last_any.timestamp() + MIN_CRAWL_INTERVAL_SECONDS, tz=timezone.utc
+            ))
+        # Place this job after every job already waiting in the queue.
+        for queued_job in jobs.values():
+            if queued_job.get("status") in ("queued", "running"):
+                queued_at = parse_throttle_time(queued_job.get("scheduled_at")) or parse_throttle_time(queued_job.get("started_at"))
+                if queued_at and MIN_CRAWL_INTERVAL_SECONDS:
+                    scheduled_at = max(scheduled_at, queued_at + __import__("datetime").timedelta(seconds=MIN_CRAWL_INTERVAL_SECONDS))
 
         job_id = str(uuid.uuid4())
         created_at = datetime.now(timezone.utc).isoformat()
@@ -399,7 +441,7 @@ async def start_search(request: SearchRequest):
             "scheduled_at": scheduled_at.isoformat(),
         }
         persist_jobs()
-        active_job_id = job_id
+        active_job_ids.add(job_id)
         task = asyncio.create_task(execute_search(job_id, request.keywords, request.max_notes, scheduled_at))
         background_tasks.add(task)
         task.add_done_callback(background_tasks.discard)
