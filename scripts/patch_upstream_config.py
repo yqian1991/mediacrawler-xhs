@@ -147,6 +147,41 @@ elif new_client not in client_source:
     raise SystemExit("Could not locate the expected XHS client cookie update block; refusing to build without the session-cookie merge.")
 
 
+
+# Log structured XHS rejection details without exposing request secrets.
+client_source = client_file.read_text(encoding="utf-8")
+old_error = """        else:
+            err_msg = data.get("msg", None) or f"{response.text}"
+            raise DataFetchError(err_msg)"""
+new_error = """        else:
+            err_msg = data.get("msg", None) or f"{response.text}"
+
+            # Safe response diagnostics: never log headers, cookies, signatures,
+            # query parameters, or the raw response body.
+            try:
+                from urllib.parse import urlsplit as _xhs_urlsplit
+                _xhs_url = _xhs_urlsplit(str(url))
+                _xhs_request_target = f"{_xhs_url.netloc}{_xhs_url.path}"
+            except Exception:
+                _xhs_request_target = "<unavailable>"
+            _xhs_error_code = data.get("code")
+            _xhs_error_message = str(data.get("msg") or err_msg).replace(chr(13), " ").replace(chr(10), " ")[:240]
+            utils.logger.warning(
+                "[XHS response diagnostic] HTTP status=%s; response_code=%s; "
+                "message=%r; request=%s %s; content_type=%s",
+                response.status_code,
+                _xhs_error_code,
+                _xhs_error_message,
+                str(method).upper(),
+                _xhs_request_target,
+                response.headers.get("content-type", "<missing>"),
+            )
+            raise DataFetchError(err_msg)"""
+if old_error in client_source:
+    client_file.write_text(client_source.replace(old_error, new_error, 1), encoding="utf-8")
+elif new_error not in client_source:
+    raise SystemExit("Could not locate XHS DataFetchError block; refusing to build without response diagnostics.")
+
 # Diagnose non-ASCII HTTP header values before HTTPX encodes them.
 client_file = target.parent.parent / "media_platform" / "xhs" / "client.py"
 client_source = client_file.read_text(encoding="utf-8")
