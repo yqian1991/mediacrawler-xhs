@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import secrets
 import uuid
@@ -45,6 +46,7 @@ if ALLOWED_ORIGIN:
     )
 
 jobs: dict[str, dict] = {}
+job_result_paths: dict[str, list[Path]] = {}
 background_tasks: set[asyncio.Task] = set()
 active_job_id: str | None = None
 job_lock = asyncio.Lock()
@@ -121,11 +123,15 @@ async def execute_search(job_id: str, keywords: str, max_notes: int) -> None:
         if return_code != 0:
             jobs[job_id]["error"] = "Crawler exited unsuccessfully; inspect service logs privately"
         else:
+            result_paths = [
+                path for path in sorted(OUTPUT_DIR.rglob("*.jsonl"))
+                if path.is_file() and path.stat().st_mtime >= datetime.fromisoformat(jobs[job_id]["created_at"]).timestamp()
+            ][:20]
+            job_result_paths[job_id] = result_paths
             jobs[job_id]["files"] = [
                 {"name": path.name, "size_bytes": path.stat().st_size}
-                for path in sorted(OUTPUT_DIR.rglob("*"))
-                if path.is_file() and path.stat().st_mtime >= datetime.fromisoformat(jobs[job_id]["created_at"]).timestamp()
-            ][:100]
+                for path in result_paths
+            ]
     except Exception:
         jobs[job_id]["status"] = "failed"
         jobs[job_id]["error"] = "Crawler could not be started; inspect service logs privately"
@@ -170,3 +176,29 @@ async def get_job(job_id: str):
     if not job:
         raise HTTPException(status_code=404, detail="Job not found (job state is not persisted across restarts)")
     return job
+
+
+@app.get("/v1/jobs/{job_id}/results", dependencies=[Depends(require_token)])
+async def get_job_results(job_id: str):
+    job = jobs.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    if job.get("status") != "succeeded":
+        raise HTTPException(status_code=409, detail="Results are available after a successful crawl")
+    records = []
+    for path in job_result_paths.get(job_id, []):
+        try:
+            with path.open("r", encoding="utf-8") as handle:
+                for line in handle:
+                    if len(records) >= 200:
+                        break
+                    if line.strip():
+                        try:
+                            records.append(json.loads(line))
+                        except json.JSONDecodeError:
+                            continue
+        except OSError:
+            continue
+        if len(records) >= 200:
+            break
+    return {"job_id": job_id, "count": len(records), "results": records}
