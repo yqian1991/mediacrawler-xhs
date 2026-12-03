@@ -109,3 +109,38 @@ if old_core in core_source:
     core_file.write_text(core_source.replace(old_core, new_core, 1), encoding="utf-8")
 elif new_core not in core_source:
     raise SystemExit("Could not locate the expected XHS client cookie conversion block; refusing to build without diagnostics.")
+
+# XHS cookie filtering can omit supplied session cookies even though Playwright
+# imported them. Merge only missing supplied names into the XHS HTTP client
+# cookie map; never log or expose cookie values.
+cookie_merge = """        # Preserve supplied XHS session cookies if URL filtering omitted them.
+        supplied_cookie_dict = {}
+        for item in __import__("os").environ.get("XHS_COOKIES", "").split(";"):
+            item = item.strip()
+            if "=" not in item:
+                continue
+            key, value = item.split("=", 1)
+            key, value = key.strip(), value.strip()
+            if key and value:
+                supplied_cookie_dict[key] = value
+        for key, value in supplied_cookie_dict.items():
+            cookie_dict.setdefault(key, value)
+        cookie_str = ";".join(f"{key}={value}" for key, value in cookie_dict.items())"""
+
+client_file = target.parent.parent / "media_platform" / "xhs" / "client.py"
+client_source = client_file.read_text(encoding="utf-8")
+old_client = """        cookie_str, cookie_dict = await utils.convert_browser_context_cookies(
+            browser_context,
+            urls=urls or self.cookie_urls,
+        )
+        self.headers["Cookie"] = cookie_str"""
+new_client = """        cookie_str, cookie_dict = await utils.convert_browser_context_cookies(
+            browser_context,
+            urls=urls or self.cookie_urls,
+        )
+${cookie_merge}
+        self.headers["Cookie"] = cookie_str"""
+if old_client in client_source:
+    client_file.write_text(client_source.replace(old_client, new_client, 1), encoding="utf-8")
+elif new_client not in client_source:
+    raise SystemExit("Could not locate the expected XHS client cookie update block; refusing to build without the session-cookie merge.")
