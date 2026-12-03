@@ -229,3 +229,43 @@ if old_request in client_source:
     client_file.write_text(client_source.replace(old_request, new_request, 1), encoding="utf-8")
 elif new_request not in client_source:
     raise SystemExit("Could not locate request() insertion point; refusing to build without header diagnostics.")
+
+
+# Diagnose the self-info login check separately from search requests.
+client_source = client_file.read_text(encoding="utf-8")
+old_query_self = """        async with make_async_client(proxy=self.proxy) as client:
+            response = await client.get(f"{self._host}{uri}", headers=headers)
+            if response.status_code == 200:
+                return response.json()
+        return None"""
+new_query_self = """        async with make_async_client(proxy=self.proxy) as client:
+            response = await client.get(f"{self._host}{uri}", headers=headers)
+            _self_info = None
+            try:
+                _self_info = response.json()
+            except (TypeError, ValueError):
+                pass
+
+            _self_data = _self_info.get("data") if isinstance(_self_info, dict) else None
+            _self_result = _self_data.get("result") if isinstance(_self_data, dict) else None
+            _self_logged_in = (
+                _self_result.get("success")
+                if isinstance(_self_result, dict)
+                else None
+            )
+            utils.logger.info(
+                "[XHS selfinfo diagnostic] HTTP status=%s; response_code=%s; "
+                "message=%r; login_result=%s; top_level_keys=%s",
+                response.status_code,
+                _self_info.get("code") if isinstance(_self_info, dict) else None,
+                str(_self_info.get("msg") or "")[:160] if isinstance(_self_info, dict) else "",
+                _self_logged_in,
+                sorted(_self_info.keys()) if isinstance(_self_info, dict) else [],
+            )
+            if response.status_code == 200 and isinstance(_self_info, dict):
+                return _self_info
+        return None"""
+if old_query_self in client_source:
+    client_file.write_text(client_source.replace(old_query_self, new_query_self, 1), encoding="utf-8")
+elif new_query_self not in client_source:
+    raise SystemExit("Could not locate query_self block; refusing to build without selfinfo diagnostics.")
