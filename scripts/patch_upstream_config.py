@@ -11,6 +11,7 @@ overrides = """
 # Railway deployment overrides (maintained by mediacrawler-xhs).
 import os as _railway_os
 PLATFORM = "xhs"
+XHS_INTERNATIONAL = True
 HEADLESS = True
 ENABLE_CDP_MODE = False
 CDP_CONNECT_EXISTING = False
@@ -269,3 +270,42 @@ if old_query_self in client_source:
     client_file.write_text(client_source.replace(old_query_self, new_query_self, 1), encoding="utf-8")
 elif new_query_self not in client_source:
     raise SystemExit("Could not locate query_self block; refusing to build without selfinfo diagnostics.")
+
+
+# RedNote's current identity check is /api/sns/web/v2/user/me.
+# XHS_INTERNATIONAL=True above selects webapi.rednote.com and .rednote.com.
+client_source = client_file.read_text(encoding="utf-8")
+old_self_uri = '        uri = "/api/sns/web/v1/user/selfinfo"'
+new_self_uri = '        uri = "/api/sns/web/v2/user/me"'
+if old_self_uri in client_source:
+    client_source = client_source.replace(old_self_uri, new_self_uri, 1)
+elif new_self_uri not in client_source:
+    raise SystemExit("Could not locate query_self URI; refusing to build with an unknown RedNote identity endpoint.")
+
+# The v2 identity response reports login state as data.guest == false,
+# rather than data.result.success.
+old_login_check = 'if self_info and self_info.get("data", {}).get("result", {}).get("success"):'
+new_login_check = 'if self_info and self_info.get("data", {}).get("guest") is False:'
+if old_login_check in client_source:
+    client_source = client_source.replace(old_login_check, new_login_check, 1)
+elif new_login_check not in client_source:
+    raise SystemExit("Could not locate pong() login-state check; refusing to build with unknown response semantics.")
+
+old_diag_state = '''            _self_data = _self_info.get("data") if isinstance(_self_info, dict) else None
+            _self_result = _self_data.get("result") if isinstance(_self_data, dict) else None
+            _self_logged_in = (
+                _self_result.get("success")
+                if isinstance(_self_result, dict)
+                else None
+            )'''
+new_diag_state = '''            _self_data = _self_info.get("data") if isinstance(_self_info, dict) else None
+            _self_logged_in = (
+                _self_data.get("guest") is False
+                if isinstance(_self_data, dict) and "guest" in _self_data
+                else None
+            )'''
+if old_diag_state in client_source:
+    client_source = client_source.replace(old_diag_state, new_diag_state, 1)
+elif new_diag_state not in client_source:
+    raise SystemExit("Could not update self-info diagnostic for the v2 identity response.")
+client_file.write_text(client_source, encoding="utf-8")
