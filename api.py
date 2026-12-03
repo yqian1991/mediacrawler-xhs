@@ -74,6 +74,51 @@ def persist_jobs() -> None:
     temporary.write_text(json.dumps(jobs, ensure_ascii=False), encoding="utf-8")
     temporary.replace(JOBS_FILE)
 
+    # Keep a durable, queryable copy of every job in Supabase. The JSON file
+    # remains a local fallback if the database is temporarily unavailable.
+    database_url = os.environ.get("DATABASE_URL", "").strip()
+    if not database_url:
+        return
+    try:
+        with psycopg.connect(database_url, connect_timeout=10, prepare_threshold=None) as connection:
+            with connection.cursor() as cursor:
+                cursor.execute("""
+                    CREATE TABLE IF NOT EXISTS xhs_crawl_jobs (
+                        job_id UUID PRIMARY KEY,
+                        keywords TEXT NOT NULL,
+                        status TEXT NOT NULL,
+                        created_at TIMESTAMPTZ NOT NULL,
+                        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                        job_data JSONB NOT NULL
+                    )
+                """)
+                cursor.execute("""
+                    CREATE INDEX IF NOT EXISTS xhs_crawl_jobs_created_at_idx
+                    ON xhs_crawl_jobs (created_at DESC)
+                """)
+                for job in jobs.values():
+                    created_at = job.get("created_at") or datetime.now(timezone.utc).isoformat()
+                    cursor.execute("""
+                        INSERT INTO xhs_crawl_jobs
+                            (job_id, keywords, status, created_at, updated_at, job_data)
+                        VALUES (%s, %s, %s, %s::timestamptz, NOW(), %s::jsonb)
+                        ON CONFLICT (job_id) DO UPDATE SET
+                            keywords = EXCLUDED.keywords,
+                            status = EXCLUDED.status,
+                            updated_at = NOW(),
+                            job_data = EXCLUDED.job_data
+                    """, (
+                        job["job_id"],
+                        str(job.get("keywords") or ""),
+                        str(job.get("status") or "unknown"),
+                        created_at,
+                        json.dumps(job, ensure_ascii=False),
+                    ))
+    except Exception as error:
+        # Never prevent a crawl from starting or finishing because history
+        # persistence is temporarily unavailable; the local file is retained.
+        print(f"[Supabase job history error] {type(error).__name__}: {str(error)[:300]}", flush=True)
+
 
 jobs: dict[str, dict] = load_jobs()
 if any(job.get("status") == "interrupted" for job in jobs.values()):
@@ -377,12 +422,38 @@ async def start_search(request: SearchRequest):
 @app.get("/v1/jobs", dependencies=[Depends(require_token)])
 async def list_jobs(limit: int = 100):
     bounded_limit = max(1, min(limit, 200))
-    ordered = sorted(
-        jobs.values(),
-        key=lambda job: str(job.get("created_at") or ""),
-        reverse=True,
-    )
-    return {"count": len(ordered), "jobs": ordered[:bounded_limit]}
+    database_url = os.environ.get("DATABASE_URL", "").strip()
+    if database_url:
+        try:
+            def read_database_jobs():
+                with psycopg.connect(database_url, connect_timeout=10, prepare_threshold=None) as connection:
+                    with connection.cursor() as cursor:
+                        cursor.execute("""
+                            CREATE TABLE IF NOT EXISTS xhs_crawl_jobs (
+                                job_id UUID PRIMARY KEY,
+                                keywords TEXT NOT NULL,
+                                status TEXT NOT NULL,
+                                created_at TIMESTAMPTZ NOT NULL,
+                                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                                job_data JSONB NOT NULL
+                            )
+                        """)
+                        cursor.execute("""
+                            CREATE INDEX IF NOT EXISTS xhs_crawl_jobs_created_at_idx
+                            ON xhs_crawl_jobs (created_at DESC)
+                        """)
+                        cursor.execute("""
+                            SELECT job_data FROM xhs_crawl_jobs
+                            ORDER BY created_at DESC LIMIT %s
+                        """, (bounded_limit,))
+                        return [row[0] for row in cursor.fetchall()]
+            stored = await asyncio.to_thread(read_database_jobs)
+            return {"count": len(stored), "jobs": stored, "source": "supabase"}
+        except Exception as error:
+            print(f"[Supabase job history read error] {type(error).__name__}: {str(error)[:300]}", flush=True)
+
+    ordered = sorted(jobs.values(), key=lambda job: str(job.get("created_at") or ""), reverse=True)
+    return {"count": len(ordered), "jobs": ordered[:bounded_limit], "source": "railway_fallback"}
 
 
 @app.get("/v1/jobs/{job_id}", dependencies=[Depends(require_token)])
