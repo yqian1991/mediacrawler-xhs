@@ -29,6 +29,7 @@ ALLOWED_ORIGIN = os.environ.get("ALLOWED_ORIGIN", "").strip()
 MIN_CRAWL_INTERVAL_SECONDS = max(0, int(os.environ.get("MIN_CRAWL_INTERVAL_SECONDS", "21600")))
 MIN_KEYWORD_INTERVAL_SECONDS = max(0, int(os.environ.get("MIN_KEYWORD_INTERVAL_SECONDS", "86400")))
 THROTTLE_FILE = DATA_ROOT / "crawl_throttle.json"
+JOBS_FILE = DATA_ROOT / "crawl_jobs.json"
 
 for directory in (OUTPUT_DIR, LOG_DIR, DATA_ROOT / "browser"):
     directory.mkdir(parents=True, exist_ok=True)
@@ -50,7 +51,33 @@ if ALLOWED_ORIGIN:
         allow_headers=["Authorization", "Content-Type"],
     )
 
-jobs: dict[str, dict] = {}
+def load_jobs() -> dict[str, dict]:
+    try:
+        value = json.loads(JOBS_FILE.read_text(encoding="utf-8"))
+        if not isinstance(value, dict):
+            return {}
+        restored = {str(key): item for key, item in value.items() if isinstance(item, dict)}
+        # A process restart cannot resume an in-flight subprocess. Preserve its history
+        # but make the interruption explicit instead of showing a permanently running job.
+        for job in restored.values():
+            if job.get("status") in ("queued", "running"):
+                job["status"] = "interrupted"
+                job["error"] = "Railway restarted before this crawl finished."
+                job["finished_at"] = datetime.now(timezone.utc).isoformat()
+        return restored
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def persist_jobs() -> None:
+    temporary = JOBS_FILE.with_suffix(".tmp")
+    temporary.write_text(json.dumps(jobs, ensure_ascii=False), encoding="utf-8")
+    temporary.replace(JOBS_FILE)
+
+
+jobs: dict[str, dict] = load_jobs()
+if any(job.get("status") == "interrupted" for job in jobs.values()):
+    persist_jobs()
 job_result_paths: dict[str, list[Path]] = {}
 background_tasks: set[asyncio.Task] = set()
 active_job_id: str | None = None
@@ -208,6 +235,7 @@ async def execute_search(job_id: str, keywords: str, max_notes: int) -> None:
     ]
     jobs[job_id]["status"] = "running"
     jobs[job_id]["started_at"] = datetime.now(timezone.utc).isoformat()
+    persist_jobs()
 
     try:
         with log_path.open("ab") as log_file:
@@ -276,6 +304,7 @@ async def execute_search(job_id: str, keywords: str, max_notes: int) -> None:
         jobs[job_id]["error"] = "Crawler could not be started; inspect service logs privately"
     finally:
         jobs[job_id]["finished_at"] = datetime.now(timezone.utc).isoformat()
+        persist_jobs()
         async with job_lock:
             if active_job_id == job_id:
                 active_job_id = None
@@ -336,12 +365,24 @@ async def start_search(request: SearchRequest):
             "keywords": request.keywords,
             "max_notes": request.max_notes,
         }
+        persist_jobs()
         active_job_id = job_id
         task = asyncio.create_task(execute_search(job_id, request.keywords, request.max_notes))
         background_tasks.add(task)
         task.add_done_callback(background_tasks.discard)
 
     return {"job_id": job_id, "status": "queued"}
+
+
+@app.get("/v1/jobs", dependencies=[Depends(require_token)])
+async def list_jobs(limit: int = 100):
+    bounded_limit = max(1, min(limit, 200))
+    ordered = sorted(
+        jobs.values(),
+        key=lambda job: str(job.get("created_at") or ""),
+        reverse=True,
+    )
+    return {"count": len(ordered), "jobs": ordered[:bounded_limit]}
 
 
 @app.get("/v1/jobs/{job_id}", dependencies=[Depends(require_token)])
