@@ -45,6 +45,7 @@ if ALLOWED_ORIGIN:
     )
 
 jobs: dict[str, dict] = {}
+background_tasks: set[asyncio.Task] = set()
 active_job_id: str | None = None
 job_lock = asyncio.Lock()
 
@@ -156,7 +157,9 @@ async def start_search(request: SearchRequest):
             "max_notes": request.max_notes,
         }
         active_job_id = job_id
-        asyncio.create_task(execute_search(job_id, request.keywords, request.max_notes))
+        task = asyncio.create_task(execute_search(job_id, request.keywords, request.max_notes))
+        background_tasks.add(task)
+        task.add_done_callback(background_tasks.discard)
 
     return {"job_id": job_id, "status": "queued"}
 
