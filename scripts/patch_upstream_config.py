@@ -255,12 +255,16 @@ new_query_self = """        async with make_async_client(proxy=self.proxy) as cl
                 else None
             )
             utils.logger.info(
-                "[XHS selfinfo diagnostic] HTTP status=%s; response_code=%s; "
-                "message=%r; login_result=%s; top_level_keys=%s",
+                "[XHS selfinfo diagnostic] endpoint=%s; international_mode=%s; "
+                "HTTP status=%s; response_code=%s; message=%r; login_result=%s; "
+                "guest=%s; top_level_keys=%s",
+                f"{self._host}{uri}",
+                config.XHS_INTERNATIONAL,
                 response.status_code,
                 _self_info.get("code") if isinstance(_self_info, dict) else None,
                 str(_self_info.get("msg") or "")[:160] if isinstance(_self_info, dict) else "",
                 _self_logged_in,
+                _self_data.get("guest") if isinstance(_self_data, dict) else None,
                 sorted(_self_info.keys()) if isinstance(_self_info, dict) else [],
             )
             if response.status_code == 200 and isinstance(_self_info, dict):
