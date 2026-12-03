@@ -182,7 +182,7 @@ new_request = """        return_response = kwargs.pop(\"return_response\", False
             utils.logger.error(
                 \"[XHS header diagnostic] Non-ASCII header detected: %s; %s\",
                 detail,
-                \", \\".join(positions),
+                ", ".join(positions),
             )
             raise ValueError(
                 f\"Non-ASCII character in HTTP header ({detail}); \"
