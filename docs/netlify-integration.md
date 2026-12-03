@@ -51,6 +51,6 @@ export async function POST(request: NextRequest) {
 }
 ```
 
-Also create a status route (or extend this route) that forwards `GET /v1/jobs/{job_id}` with the same server-side bearer token. Authenticate the caller in your app before forwarding either request. Add per-user quotas; the Railway service itself allows only one active crawl at a time.
+Also create status/results routes (or extend this route) that forward `GET /v1/jobs/{job_id}` and `GET /v1/jobs/{job_id}/results` with the same server-side bearer token. Authenticate the caller in your app before forwarding either request. Add per-user quotas; the Railway service itself allows only one active crawl at a time.
 
 The Railway CORS allowlist is for browser-origin hygiene only. Server-to-server Netlify calls do not depend on CORS.
