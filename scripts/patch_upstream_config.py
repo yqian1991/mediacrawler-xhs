@@ -100,10 +100,10 @@ new_core = """        cookie_str, cookie_dict = await utils.convert_browser_cont
         )
         # Safe diagnostics: names only; never log cookie values.
         utils.logger.info(
-            \"[XHS cookie diagnostic] HTTP-header cookie names=%s; a1_present=%s; web_session_present=%s\",
+            "[XHS cookie diagnostic] HTTP-header cookie names=%s; a1_present=%s; web_session_present=%s",
             sorted(cookie_dict.keys()),
-            \"a1\" in cookie_dict,
-            \"web_session\" in cookie_dict,
+            "a1" in cookie_dict,
+            "web_session" in cookie_dict,
         )"""
 if old_core in core_source:
     core_file.write_text(core_source.replace(old_core, new_core, 1), encoding="utf-8")
