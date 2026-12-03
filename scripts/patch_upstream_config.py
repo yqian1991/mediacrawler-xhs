@@ -31,3 +31,46 @@ USER_DATA_DIR = "/data/browser/%s_user_data_dir"
 
 if "Railway deployment overrides (maintained by mediacrawler-xhs)." not in source:
     target.write_text(source.rstrip() + "\n" + overrides, encoding="utf-8")
+
+# Patch upstream cookie login: load all supplied cookies, not only web_session.
+login_file = target.parent.parent / "media_platform" / "xhs" / "login.py"
+login_source = login_file.read_text(encoding="utf-8")
+old_login = """        for key, value in utils.convert_str_cookie_to_dict(self.cookie_str).items():
+            if key != "web_session":  # Only set web_session cookie attribute
+                continue
+            await self.browser_context.add_cookies([{
+                'name': key,
+                'value': value,
+                'domain': ".rednote.com" if config.XHS_INTERNATIONAL else ".xiaohongshu.com",
+                'path': "/"
+            }])"""
+new_login = """        # Import the full cookie set so XHS signing can access a1 as well as
+        # the web_session used for login-state detection. Preserve '=' in values.
+        cookie_dict = {}
+        for item in self.cookie_str.split(";"):
+            item = item.strip()
+            if not item or "=" not in item:
+                continue
+            key, value = item.split("=", 1)
+            key, value = key.strip(), value.strip()
+            if key and value:
+                cookie_dict[key] = value
+
+        cookie_domain = ".rednote.com" if config.XHS_INTERNATIONAL else ".xiaohongshu.com"
+        cookies = [
+            {
+                "name": key,
+                "value": value,
+                "domain": cookie_domain,
+                "path": "/",
+            }
+            for key, value in cookie_dict.items()
+        ]
+        if cookies:
+            await self.browser_context.add_cookies(cookies)"""
+if old_login in login_source:
+    login_file.write_text(login_source.replace(old_login, new_login), encoding="utf-8")
+elif new_login in login_source:
+    pass
+else:
+    raise SystemExit("Could not locate the expected upstream XHS cookie login block; refusing to build with an unapplied patch.")
