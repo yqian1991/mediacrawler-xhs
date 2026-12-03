@@ -7,7 +7,6 @@ import secrets
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
@@ -63,6 +62,8 @@ async def require_token(authorization: str | None = Header(default=None)) -> Non
 
 
 class SearchRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+
     keywords: str = Field(min_length=1, max_length=200)
     max_notes: int = Field(default=10, ge=1, le=HARD_LIMIT)
 
