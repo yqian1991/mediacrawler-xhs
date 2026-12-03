@@ -121,8 +121,9 @@ def persist_jobs() -> None:
 
 
 jobs: dict[str, dict] = load_jobs()
-if any(job.get("status") == "interrupted" for job in jobs.values()):
-    persist_jobs()
+# Migrate existing Railway JSON history into Supabase on service startup and
+# persist any restart-induced "interrupted" status changes.
+persist_jobs()
 job_result_paths: dict[str, list[Path]] = {}
 background_tasks: set[asyncio.Task] = set()
 active_job_id: str | None = None
