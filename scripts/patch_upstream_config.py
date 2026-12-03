@@ -87,32 +87,8 @@ elif new_login in login_source:
 else:
     raise SystemExit("Could not locate the expected upstream XHS cookie login block; refusing to build with an unapplied patch.")
 
-# Safely verify which cookies survive the browser-to-HTTP conversion.
-core_file = target.parent.parent / "media_platform" / "xhs" / "core.py"
-core_source = core_file.read_text(encoding="utf-8")
-old_core = """        cookie_str, cookie_dict = await utils.convert_browser_context_cookies(
-            self.browser_context,
-            urls=self.cookie_urls,
-        )"""
-new_core = """        cookie_str, cookie_dict = await utils.convert_browser_context_cookies(
-            self.browser_context,
-            urls=self.cookie_urls,
-        )
-        # Safe diagnostics: names only; never log cookie values.
-        utils.logger.info(
-            "[XHS cookie diagnostic] HTTP-header cookie names=%s; a1_present=%s; web_session_present=%s",
-            sorted(cookie_dict.keys()),
-            "a1" in cookie_dict,
-            "web_session" in cookie_dict,
-        )"""
-if old_core in core_source:
-    core_file.write_text(core_source.replace(old_core, new_core, 1), encoding="utf-8")
-elif new_core not in core_source:
-    raise SystemExit("Could not locate the expected XHS client cookie conversion block; refusing to build without diagnostics.")
-
-# XHS cookie filtering can omit supplied session cookies even though Playwright
-# imported them. Merge only missing supplied names into the XHS HTTP client
-# cookie map; never log or expose cookie values.
+# Merge supplied session cookies when Playwright's URL-filtered cookie
+# export omits them. Values are used only in-memory and never logged.
 cookie_merge = """        # Preserve supplied XHS session cookies if URL filtering omitted them.
         supplied_cookie_dict = {}
         for item in __import__("os").environ.get("XHS_COOKIES", "").split(";"):
@@ -127,6 +103,31 @@ cookie_merge = """        # Preserve supplied XHS session cookies if URL filteri
             cookie_dict.setdefault(key, value)
         cookie_str = ";".join(f"{key}={value}" for key, value in cookie_dict.items())"""
 
+# Ensure the initial HTTP client also receives the supplied session cookies.
+core_file = target.parent.parent / "media_platform" / "xhs" / "core.py"
+core_source = core_file.read_text(encoding="utf-8")
+old_core = """        cookie_str, cookie_dict = await utils.convert_browser_context_cookies(
+            self.browser_context,
+            urls=self.cookie_urls,
+        )"""
+new_core = """        cookie_str, cookie_dict = await utils.convert_browser_context_cookies(
+            self.browser_context,
+            urls=self.cookie_urls,
+        )
+""" + cookie_merge + """
+        # Safe diagnostics: names only; never log cookie values.
+        utils.logger.info(
+            "[XHS cookie diagnostic] HTTP-header cookie names=%s; a1_present=%s; web_session_present=%s",
+            sorted(cookie_dict.keys()),
+            "a1" in cookie_dict,
+            "web_session" in cookie_dict,
+        )"""
+if old_core in core_source:
+    core_file.write_text(core_source.replace(old_core, new_core, 1), encoding="utf-8")
+elif new_core not in core_source:
+    raise SystemExit("Could not locate the expected XHS client cookie conversion block; refusing to build without the session-cookie merge.")
+
+# Keep refreshed cookies synchronized after the browser login step as well.
 client_file = target.parent.parent / "media_platform" / "xhs" / "client.py"
 client_source = client_file.read_text(encoding="utf-8")
 old_client = """        cookie_str, cookie_dict = await utils.convert_browser_context_cookies(
@@ -138,7 +139,7 @@ new_client = """        cookie_str, cookie_dict = await utils.convert_browser_co
             browser_context,
             urls=urls or self.cookie_urls,
         )
-${cookie_merge}
+""" + cookie_merge + """
         self.headers["Cookie"] = cookie_str"""
 if old_client in client_source:
     client_file.write_text(client_source.replace(old_client, new_client, 1), encoding="utf-8")
