@@ -26,7 +26,7 @@ ENABLE_GET_SUB_COMMENTS = False
 ENABLE_GET_MEDIA = False
 CRAWLER_MAX_SLEEP_SEC = 3
 SAVE_DATA_OPTION = "jsonl"
-SAVE_DATA_PATH = "/data/output"
+SAVE_DATA_PATH = _railway_os.environ.get("XHS_JOB_OUTPUT_DIR", "/data/output")
 USER_DATA_DIR = "/data/browser/%s_user_data_dir"
 """
 
