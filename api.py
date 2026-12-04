@@ -26,7 +26,7 @@ TIMEOUT_SECONDS = int(os.environ.get("JOB_TIMEOUT_SECONDS", "1800"))
 HARD_LIMIT = max(1, min(int(os.environ.get("MAX_NOTES_HARD_LIMIT", "20")), 20))
 ALLOWED_ORIGIN = os.environ.get("ALLOWED_ORIGIN", "").strip()
 # Enforce a quiet period between crawls and a longer cooldown for repeated queries.
-MIN_CRAWL_INTERVAL_SECONDS = max(0, int(os.environ.get("MIN_CRAWL_INTERVAL_SECONDS", "3600")))
+MIN_CRAWL_INTERVAL_SECONDS = max(0, int(os.environ.get("MIN_CRAWL_INTERVAL_SECONDS", "1800")))
 THROTTLE_FILE = DATA_ROOT / "crawl_throttle.json"
 JOBS_FILE = DATA_ROOT / "crawl_jobs.json"
 
