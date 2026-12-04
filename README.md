@@ -50,9 +50,23 @@ Optional:
 | `MIN_CRAWL_INTERVAL_SECONDS` | `3600` (1 hour) | Minimum interval between actual crawl starts; jobs are accepted and queued during this interval, with timestamps persisted on the Railway volume |
 | `UPSTREAM_REF` | `main` at build time | Git ref used by Docker to clone upstream |
 
-### XHS login/session
+### Create and configure `XHS_COOKIES`
 
-This service uses cookie login in headless mode. Obtain and maintain your own session through the normal official website/app login flow. Store the cookie only in Railway's `XHS_COOKIES` variable. Never put it in GitHub, browser JavaScript, Netlify public variables, logs, or issue reports. Sessions expire and may need to be refreshed. Do not automate or bypass CAPTCHA or other verification.
+The crawler needs a valid session from your own Xiaohongshu/RedNote account. You obtain the cookie from a browser session that you logged into normally; **the cookie is a password-equivalent secret**.
+
+1. Open the official Xiaohongshu/RedNote website in Chrome and sign in normally.
+2. Open Chrome Developer Tools (**View → Developer → Developer Tools**, or **⌥⌘I** on Mac).
+3. Select the **Network** tab. Reload the page and select a request to `webapi.rednote.com` (for example, the current-user request).
+4. In the request's **Headers** panel, find **Request Headers → Cookie**.
+5. Copy the complete value after `Cookie:`. Keep all cookie name/value pairs and their semicolon separators; do not copy the `Cookie:` label itself.
+6. In Railway, open the `mediacrawler-xhs` service → **Variables** → **New Variable**. Set the name to `XHS_COOKIES` and paste the copied value as its value. Save the variable and redeploy/restart the service if Railway does not do so automatically.
+7. Check the service logs after restart. Do not print or share the cookie value when troubleshooting.
+
+**Important security rules**
+- Commit the documentation and code to GitHub, **not the cookie value**. Never put a real cookie in a source file, README, GitHub Actions secret output, commit, issue, screenshot, or chat.
+- The repository's `.gitignore` excludes `.env` files. If you use a local `.env` file for testing, keep it local and never force-add it to Git.
+- Do not put this cookie in Netlify variables, especially any `NEXT_PUBLIC_*` variable. It belongs only in the Railway service's private `XHS_COOKIES` variable.
+- Cookies expire. When the session expires, repeat the official login and copy the new Cookie header into Railway. Do not automate login or bypass CAPTCHA/verification.
 
 ### Persistent storage
 
